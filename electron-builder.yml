@@ -1,0 +1,17 @@
+appId: Weiyi.Dashboard
+productName: Weiyi Dashboard
+directories:
+  output: release
+files:
+  - out/**/*
+  - package.json
+npmRebuild: false
+asarUnpack:
+  - "**/*.node"
+win:
+  target: nsis
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false

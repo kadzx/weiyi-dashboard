@@ -5,16 +5,18 @@ import path from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { watch, type FSWatcher } from 'chokidar'
 import { z } from 'zod'
-import { eventRecord, milestoneRecord, type BlockCandidate, type CalendarEvent, type DocumentTree, type HistoryEntry, type Milestone, type TrashEntry, type Validated, type WorkspaceCheck } from '../../shared/ipc-channels'
+import { eventRecord, milestoneRecord, type BlockCandidate, type CalendarEvent, type DocumentTree, type HistoryEntry, type Milestone, type Task, type TrashEntry, type Validated, type WorkspaceCheck } from '../../shared/ipc-channels'
+import { nextTaskDate, shiftTaskTime, writeTaskTiming } from '../../shared/utils/taskTiming'
 import { countUp, localDate } from '../../shared/utils/dates'
 import { IndexDb } from '../db'
 import { mimeType, startMedia } from '../media/server'
-import { bindBlock, editTask, parseNote, referenceableBlocks, renameLinks, setMetadata } from '../parser/markdown'
+import { bindBlock, editTask, instantiateTemplate, parseNote, referenceableBlocks, renameLinks, setMetadata } from '../parser/markdown'
 import { atomicWrite, BackendError, checkName, digest, isMissing, newId, safePath, timestamp } from '../storage/files'
 
 import { DocumentStore, storeFolder } from '../storage/document-store'
-import { decodeDocument, encodeDocument, parseDocument } from '../storage/document-format'
+import { decodeDocument, parseDocument } from '../storage/document-format'
 import { lockWorkspace } from '../storage/workspace-lock'
+import { recentNoteSnapshots, trimNoteSnapshots, writeNoteSnapshot } from '../storage/note-history'
 import { assetReferences, assetSource, editAssetReferences } from '../storage/markdown-assets'
 import { hashFile, publishDirectory, requireOutside, walkFiles } from '../storage/workspace-bundle'
 
@@ -58,6 +60,7 @@ export class Workspace {
         await opened.rebuild()
         await opened.finishRecovery()
         opened.media = await startMedia(opened.data)
+        await trimNoteSnapshots(root).catch(error => console.error('清理旧版本失败', error))
       })
       return opened
     } catch (error) {
@@ -247,18 +250,8 @@ export class Workspace {
     }
   }
 
-  private async snapshot(id: string, content: string) {
-    const name = timestamp() + '-' + id + '-' + randomUUID() + '.json'
-    await atomicWrite(await safePath(this.root, 'history/snapshots/' + name), JSON.stringify(encodeDocument(id, content)))
-  }
-
   async history(id: string): Promise<HistoryEntry[]> {
-    const directory = await safePath(this.root, 'history/snapshots')
-    return (await readdir(directory, { withFileTypes: true }))
-      .filter(entry => entry.isFile() && entry.name.slice(15, 37) === id &&
-        /^\d{14}-\d{14}-[a-z0-9]{7}-[a-f0-9-]{36}\.json$/.test(entry.name))
-      .map(entry => ({ key: entry.name, timestamp: entry.name.slice(0, 14) }))
-      .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+    return recentNoteSnapshots(this.root, id)
   }
 
   async readHistory(id: string, key: string) {
@@ -379,7 +372,7 @@ export class Workspace {
     const source = this.db.documents().find(doc => doc.dailyDate === previous)
     const sourceTasks = source ? this.db.tasks(undefined, 'todo').filter(task => task.docId === source.id) : []
     const note = await this.create({ title: date, dailyDate: date })
-    const tasks = sourceTasks.filter(task => !note.content.includes('@carry(' + task.id + ')'))
+    const tasks = sourceTasks.filter(task => !task.repeat && !note.content.includes('@carry(' + task.id + ')'))
     if (tasks.length) {
       const lines = tasks.map(task => '- [ ] ' + task.content +
         (task.dueDate ? ' @due(' + task.dueDate + ')' : '') + ' ((' + task.id + ')) @carry(' + task.id + ')')
@@ -580,7 +573,7 @@ export class Workspace {
         return this.read(this.db.byPath(relative)!.id)
       }
     }
-    const body = dailyDate ? (await this.dailyTemplate()).replaceAll('{{date}}', dailyDate) : ''
+    const body = dailyDate ? instantiateTemplate((await this.dailyTemplate()).replaceAll('{{date}}', dailyDate)) : ''
     const note = parseNote(setMetadata(body, 'title', title), relative)
     this.db.checkNote(note)
     await this.documents.createNote(relative, note.doc.id, note.content)
@@ -644,9 +637,15 @@ export class Workspace {
     const note = parseNote(content, entry.relPath, id)
     this.db.checkNote(note)
     if (current !== note.content) {
-      await this.snapshot(id, current)
-      await this.assertRevision(entry.relPath, revision)
-      await this.writeDocument(entry.relPath, id, note.content)
+      const snapshot = await writeNoteSnapshot(this.root, id, current)
+      try {
+        await this.assertRevision(entry.relPath, revision)
+        await this.writeDocument(entry.relPath, id, note.content)
+      } catch (error) {
+        await rm(snapshot, { force: true }).catch(cause => console.error('回收未提交版本失败', cause))
+        throw error
+      }
+      await trimNoteSnapshots(this.root, id).catch(error => console.error('清理旧版本失败', id, error))
     }
     this.indexAfterWrite(() => this.db.put(note))
     return { ...note.doc, content: note.content, revision: digest(note.content) }
@@ -737,18 +736,23 @@ export class Workspace {
     return this.read(id)
   }
 
-  async createTask(input: Validated<'todo:create'>) {
-    const { date, title, schedule } = input
-    if (/@(?:due|schedule)\([^)]*\)/.test(title)) {
-      throw new BackendError('INVALID_INPUT', '请通过截止日期与起止时间字段设置排期')
+  async createTask(input: Validated<'todo:create'>, seriesId?: string) {
+    const { date, title, schedule, repeat, remindBeforeMin } = input
+    if (!seriesId && /@(?:due|schedule|priority|repeat|remind|series)\([^)]*\)/.test(title)) {
+      throw new BackendError('INVALID_INPUT', '请通过待办表单设置日期、排期、重复和提醒')
+    }
+    if (remindBeforeMin != null && !schedule) {
+      throw new BackendError('INVALID_INPUT', '请先设置开始和结束时间')
     }
     const note = await this.create({ title: date, dailyDate: date })
     const id = newId()
     const newline = note.content.includes('\r\n') ? '\r\n' : '\n'
     const prefix = note.content && !note.content.endsWith('\n') ? newline : ''
     const times = schedule ? ' @schedule(' + schedule.startTime + ',' + schedule.endTime + ')' : ''
-    const line = '- [ ] ' + title + times + ' ^' + id + newline
+    const timing = writeTaskTiming(repeat ?? null, remindBeforeMin ?? null, seriesId ?? (repeat ? id : null))
+    const line = '- [ ] ' + title + times + timing + ' ^' + id + newline
     await this.save(note.id, note.content + prefix + line, note.revision)
+    if (seriesId) this.onChange(note.relPath)
     return this.db.task(id)
   }
 
@@ -756,7 +760,56 @@ export class Workspace {
     const task = this.db.task(id)
     const note = await this.read(task.docId)
     await this.save(note.id, editTask(note.content, id, change), note.revision)
+    if ('done' in change && change.done && task.repeat) {
+      await this.maintainRecurringTasks().catch(error => console.error('生成重复待办失败', error))
+    }
     return this.db.task(id)
+  }
+
+  async updateTaskOptions({ id, schedule, repeat, remindBeforeMin }: Validated<'todo:options'>) {
+    const task = this.db.task(id)
+    const start = schedule?.startTime ?? task.scheduledStart
+    if (remindBeforeMin !== null && start === null) {
+      throw new BackendError('INVALID_INPUT', '请先设置开始和结束时间')
+    }
+    if (repeat && !task.dueDate && start === null) {
+      throw new BackendError('INVALID_INPUT', '请先为重复待办设置截止日期或排期')
+    }
+    return this.updateTask(id, { timing: {
+      schedule, repeat, remindBeforeMin, seriesId: task.seriesId ?? (repeat ? id : null)
+    } })
+  }
+
+  async maintainRecurringTasks(today = localDate()) {
+    const latest = new Map<string, { date: string; task: Task }>()
+    for (const task of this.db.tasks()) {
+      if (!task.repeat && !task.seriesId) continue
+      const date = task.dueDate ?? (task.scheduledStart === null ? null : localDate(new Date(task.scheduledStart)))
+      if (!date) continue
+      const key = task.seriesId ?? task.id
+      const previous = latest.get(key)
+      if (!previous || previous.date < date) latest.set(key, { date, task })
+    }
+    for (const [seriesId, { date, task }] of latest) {
+      if (!task.repeat || task.status === 'cancelled' || (task.status === 'todo' && date >= today)) continue
+      const next = nextTaskDate(date, task.repeat, today)
+      const schedule = task.scheduledStart === null || task.scheduledEnd === null ? undefined : {
+        startTime: shiftTaskTime(task.scheduledStart, date, next),
+        endTime: shiftTaskTime(task.scheduledEnd, date, next)
+      }
+      await this.createTask({
+        date: next, title: task.content, schedule, repeat: task.repeat,
+        remindBeforeMin: schedule ? task.remindBeforeMin ?? undefined : undefined
+      }, seriesId)
+    }
+  }
+
+  taskReminders(from: number, to: number) {
+    return this.db.tasks(undefined, 'todo').filter(task => {
+      if (task.scheduledStart === null || task.remindBeforeMin === null) return false
+      const trigger = task.scheduledStart - task.remindBeforeMin * 60000
+      return trigger > from && trigger <= to
+    })
   }
 
   async postpone(date: string) {

@@ -18,6 +18,7 @@ const emit = defineEmits<{
   schedule: [task: Task]
 }>()
 
+const repeatLabels = { daily: '每天重复', weekdays: '工作日重复', weekly: '每周重复' }
 const scheduleLabel = computed(() => {
   if (props.task.scheduledStart === null || props.task.scheduledEnd === null) return ''
   const fmt = (ms: number) =>
@@ -47,6 +48,8 @@ const scheduleLabel = computed(() => {
         <div class="mt-0.5 flex flex-wrap gap-2 text-xs text-gray-500">
           <span v-if="props.task.dueDate">截止 {{ props.task.dueDate }}</span>
           <span v-if="scheduleLabel">已排期 {{ scheduleLabel }}</span>
+          <span v-if="props.task.repeat">{{ repeatLabels[props.task.repeat] }}</span>
+          <span v-if="props.task.remindBeforeMin != null">{{ props.task.remindBeforeMin ? '提前 ' + props.task.remindBeforeMin + ' 分钟提醒' : '开始时提醒' }}</span>
           <span v-if="props.task.priority > 0">P{{ props.task.priority }}</span>
         </div>
       </div>

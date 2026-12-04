@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout } from 'node:timers/promises'
@@ -48,6 +48,82 @@ async function runOrganizerChecks(workspace: Workspace) {
   await organizer.change({ type: 'save-project', value: project })
   await organizer.change({ type: 'save-project', value: { ...project, status: 'doing' } })
   assert.equal((await organizer.read()).projects[0].status, 'doing')
+}
+
+async function runTaskTimingChecks(workspace: Workspace) {
+  const baseline = (await workspace.check()).issues
+  const start = new Date(2026, 11, 4, 14).getTime()
+  const schedule = { startTime: start, endTime: start + 37 * 60000 }
+  const first = await workspace.createTask({
+    title: '工作日重复测试', date: '2026-12-04', schedule, repeat: 'weekdays', remindBeforeMin: 15
+  })
+  assert.equal(first.seriesId, first.id)
+  assert.deepEqual(workspace.taskReminders(start - 16 * 60000, start - 15 * 60000).map(task => task.id), [first.id])
+  assert.equal(workspace.taskReminders(start - 15 * 60000, start).length, 0)
+  await workspace.maintainRecurringTasks('2026-12-04')
+  assert.equal(workspace.db.tasks().filter(task => task.seriesId === first.id).length, 1)
+  await workspace.maintainRecurringTasks('2026-12-05')
+  await workspace.maintainRecurringTasks('2026-12-05')
+  const matching = () => workspace.db.tasks().filter(task => task.seriesId === first.id)
+  assert.equal(matching().length, 2)
+  const next = matching().find(task => task.id !== first.id)!
+  assert.equal(next.dueDate, '2026-12-07')
+  assert.equal(next.scheduledStart, new Date(2026, 11, 7, 14).getTime())
+  assert.equal(next.scheduledEnd! - next.scheduledStart!, 37 * 60000)
+  const paused = await workspace.updateTaskOptions({ id: next.id, repeat: null, remindBeforeMin: 30 })
+  assert.equal(paused.scheduledStart, next.scheduledStart)
+  assert.equal(paused.remindBeforeMin, 30)
+  assert.equal(paused.seriesId, first.id)
+  await workspace.maintainRecurringTasks('2026-12-15')
+  assert.equal(matching().length, 2)
+  assert.equal((await workspace.updateTask(next.id, { clearSchedule: true })).remindBeforeMin, null)
+  await assert.rejects(workspace.createTask({
+    date: '2026-12-04', title: '无开始时间', remindBeforeMin: 0
+  }), { code: 'INVALID_INPUT' })
+  assert.deepEqual((await workspace.check()).issues, baseline)
+}
+
+async function runSnapshotRetentionChecks(workspace: Workspace) {
+  const original = await workspace.create({ title: '版本数量回归' })
+  let current = original
+  let expiredKey: string | undefined
+  for (let version = 1; version <= 8; version++) {
+    current = await workspace.save(current.id, original.content + '\n测试版本 ' + version + '\n', current.revision)
+    if (version === 1) expiredKey = (await workspace.history(current.id))[0].key
+  }
+
+  const retained = await workspace.history(current.id)
+  assert.equal(retained.length, 5)
+  const snapshots = await Promise.all(retained.map(item => workspace.readHistory(current.id, item.key)))
+  assert.deepEqual(snapshots.map(source => Number(/测试版本 (\d+)/.exec(source)?.[1])), [7, 6, 5, 4, 3])
+  assert.ok(expiredKey)
+  await assert.rejects(workspace.readHistory(current.id, expiredKey), { code: 'NOT_FOUND' })
+  const folder = path.join(workspace.root, 'history', 'snapshots')
+  const disk = await readdir(folder)
+  assert.equal(disk.filter(name => name.includes('-' + current.id + '-')).length, 5)
+  assert.equal(disk.includes(expiredKey), false)
+  await workspace.save(current.id, current.content, current.revision)
+  assert.deepEqual(await workspace.history(current.id), retained)
+
+  const restored = await workspace.restoreHistory(current.id, retained[4].key, current.revision)
+  assert.match(restored.content, /测试版本 3/)
+  const afterRestore = await workspace.history(current.id)
+  assert.equal(afterRestore.length, 5)
+  assert.match(await workspace.readHistory(current.id, afterRestore[0].key), /测试版本 8/)
+}
+
+async function seedLegacySnapshots(folder: string, id: string) {
+  const names: string[] = []
+  const date = new Date('2021-01-03T00:00:00.000Z')
+  for (let version = 1; version <= 8; version++) {
+    const name = '20210103000000-' + id + '-00000000-0000-4000-8000-00000000000' + version + '.json'
+    const file = path.join(folder, name)
+    await writeFile(file, JSON.stringify(encodeDocument(id, '旧版本 ' + version + '\n')))
+    const time = new Date(date.getTime() + version * 60)
+    await utimes(file, time, time)
+    names.push(name)
+  }
+  return names
 }
 
 async function runPortabilityChecks(root: string) {
@@ -247,6 +323,21 @@ export async function backendSmoke() {
     assert.ok(db.db.backlinks('doc', paragraph.id).some(link => link.target === persistedBlock.id))
 
     await db.run(() => db.saveDailyTemplate('## 日记 {{date}}\n'))
+    const templateHeadingId = '20261204123456-hdr0001'
+    const templateTaskId = '20261204123456-task001'
+    await db.run(() => db.saveDailyTemplate('## 模板标题 ^' + templateHeadingId +
+      '\n\n- [ ] 模板待办 ^' + templateTaskId + '\n\n见 ((' + templateHeadingId + '))\n'))
+    const templateDayA = await db.run(() => db.create({ title: '2026-12-08', dailyDate: '2026-12-08' }))
+    const templateDayB = await db.run(() => db.create({ title: '2026-12-09', dailyDate: '2026-12-09' }))
+    const headingA = /^## 模板标题 \^([^\n\r]+)$/m.exec(templateDayA.content)?.[1]
+    const headingB = /^## 模板标题 \^([^\n\r]+)$/m.exec(templateDayB.content)?.[1]
+    assert.ok(headingA && headingB && headingA !== headingB)
+    assert.notEqual(headingA, templateHeadingId)
+    assert.match(templateDayB.content, new RegExp('\\(\\(' + headingB + '\\)\\)'))
+    const taskA = db.db.tasks('2026-12-08').find(task => task.content === '模板待办')
+    const taskB = db.db.tasks('2026-12-09').find(task => task.content === '模板待办')
+    assert.ok(taskA && taskB && taskA.id !== taskB.id)
+    await db.run(() => db.saveDailyTemplate('## 日记 {{date}}\n'))
     const priorDay = await db.run(() => db.create({ title: '2026-12-06', dailyDate: '2026-12-06' }))
     const priorTask = await db.run(() => db.save(priorDay.id, priorDay.content + '\n- [ ] 带上截止日 @due(2026-12-08)\n', priorDay.revision))
     const carried = await db.run(() => db.carryDaily('2026-12-07'))
@@ -257,11 +348,16 @@ export async function backendSmoke() {
     assert.equal((await db.run(() => db.carryDaily('2026-12-07'))).count, 0)
     assert.ok(db.db.tasks().some(task => task.docId === priorTask.id && task.status === 'todo'))
 
+    await db.run(() => runSnapshotRetentionChecks(db))
+    const legacyHistoryFolder = path.join(root, 'history', 'snapshots')
+    const legacyHistory = await seedLegacySnapshots(legacyHistoryFolder, legacyId)
     await db.close()
     workspace = undefined
     await rm(path.join(root, '.index/workspace.db'))
     const reopened = workspace = await Workspace.open(root, () => {})
     assert.equal((await reopened.read(legacyId)).content, oldSource)
+    assert.deepEqual((await reopened.history(legacyId)).map(item => item.key), legacyHistory.slice(-5).reverse())
+    assert.equal((await readdir(legacyHistoryFolder)).filter(name => name.includes('-' + legacyId + '-')).length, 5)
     assert.equal(reopened.db.task(task.id).scheduledStart, 100)
     assert.equal(reopened.db.task(task.id).dueDate, '2026-12-05')
     assert.equal(reopened.db.events(0, 300)[0].id, event.id)
@@ -271,6 +367,7 @@ export async function backendSmoke() {
     assert.throws(() => reopened.db.document(target.id), { code: 'NOT_FOUND' })
     assert.equal((await reopened.trash()).length, 1)
     await reopened.run(() => runOrganizerChecks(reopened))
+    await reopened.run(() => runTaskTimingChecks(reopened))
     await reopened.close()
     workspace = undefined
     await runPortabilityChecks(root)
@@ -291,6 +388,18 @@ export async function backendSmoke() {
     const persisted = await WorkspaceSession.open(settings, secondary, undefined, () => {})
     try { assert.equal(persisted.workspace.root, root) }
     finally { await persisted.workspace.close() }
+
+    const absentPath = path.join(root, 'removed-drive')
+    await writeFile(settings, JSON.stringify({ active: absentPath, recent: [root] }))
+    const fallback = await WorkspaceSession.open(settings, secondary, undefined, () => {})
+    try {
+      assert.equal(fallback.workspace.root, secondary)
+      assert.equal(fallback.unavailableRoot, absentPath)
+      assert.ok(fallback.recent().includes(absentPath))
+      assert.equal(JSON.parse(await readFile(settings, 'utf8')).active, absentPath)
+      await fallback.select(smokeWindow, root, () => {})
+      assert.equal(fallback.unavailableRoot, undefined)
+    } finally { await fallback.workspace.close() }
 
     const brokenRoot = path.join(root, 'broken-migration')
     const brokenFile = path.join(brokenRoot, 'data', 'notebooks', 'broken.md')

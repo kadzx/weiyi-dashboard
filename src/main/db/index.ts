@@ -8,7 +8,7 @@ type DocRow = Omit<DocumentInfo, 'tags'> & { tags: string }
 const docColumns = 'id, rel_path AS relPath, title, daily_date AS dailyDate, tags_json AS tags'
 const decodeDoc = (row: DocRow): DocumentInfo => ({ ...row, tags: JSON.parse(row.tags) as string[] })
 const blockColumns = 'id, doc_id AS docId, block_type AS type, content, line_number AS line'
-const taskColumns = "id, doc_id AS docId, 'task' AS type, content, line_number AS line, status, priority, due_date AS dueDate, scheduled_start AS scheduledStart, scheduled_end AS scheduledEnd"
+const taskColumns = "id, doc_id AS docId, 'task' AS type, content, line_number AS line, status, priority, due_date AS dueDate, scheduled_start AS scheduledStart, scheduled_end AS scheduledEnd, repeat_rule AS repeat, remind_before_min AS remindBeforeMin, series_id AS seriesId"
 const linkColumns = 'source_doc_id AS sourceDocId, source_block_id AS sourceBlockId, target, link_type AS kind, line_number AS line'
 
 export class IndexDb {
@@ -37,14 +37,21 @@ export class IndexDb {
         id TEXT PRIMARY KEY REFERENCES blocks(id) ON DELETE CASCADE,
         doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
         line_number INTEGER NOT NULL, content TEXT NOT NULL, status TEXT NOT NULL, priority INTEGER NOT NULL,
-        due_date TEXT, scheduled_start INTEGER, scheduled_end INTEGER
+        due_date TEXT, scheduled_start INTEGER, scheduled_end INTEGER,
+        repeat_rule TEXT, remind_before_min INTEGER, series_id TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(due_date);
       CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, start_time INTEGER, end_time INTEGER, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS milestones (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(doc_id UNINDEXED, title, body, tags, tokenize='trigram');
-      PRAGMA user_version = 1;
     `)
+    const taskFields = new Set(this.db.prepare<[], { name: string }>('PRAGMA table_info(tasks)').all().map(field => field.name))
+    this.db.transaction(() => {
+      if (!taskFields.has('repeat_rule')) this.db.exec('ALTER TABLE tasks ADD COLUMN repeat_rule TEXT')
+      if (!taskFields.has('remind_before_min')) this.db.exec('ALTER TABLE tasks ADD COLUMN remind_before_min INTEGER')
+      if (!taskFields.has('series_id')) this.db.exec('ALTER TABLE tasks ADD COLUMN series_id TEXT')
+      this.db.pragma('user_version = 2')
+    })()
   }
 
   close() { this.db.close() }
@@ -113,7 +120,7 @@ export class IndexDb {
       this.remove(doc.id)
       this.db.prepare('INSERT INTO documents VALUES (?, ?, ?, ?, ?)').run(doc.id, doc.relPath, doc.title, doc.dailyDate, JSON.stringify(doc.tags))
       const block = this.db.prepare('INSERT INTO blocks VALUES (@id, @docId, @type, @content, @line)')
-      const task = this.db.prepare('INSERT INTO tasks VALUES (@id, @docId, @line, @content, @status, @priority, @dueDate, @scheduledStart, @scheduledEnd)')
+      const task = this.db.prepare('INSERT INTO tasks VALUES (@id, @docId, @line, @content, @status, @priority, @dueDate, @scheduledStart, @scheduledEnd, @repeat, @remindBeforeMin, @seriesId)')
       const link = this.db.prepare('INSERT INTO links VALUES (@sourceDocId, @sourceBlockId, @target, @kind, @line)')
       for (const entry of note.blocks) block.run(entry)
       for (const entry of note.tasks) task.run(entry)

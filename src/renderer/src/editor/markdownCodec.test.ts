@@ -30,6 +30,45 @@ describe('markdownCodec', () => {
     expect(second).toBe(md)
   })
 
+  it('preserves recurrence metadata and reminder time', () => {
+    const raw = '- [ ] 每日总结 @schedule(100,200) @repeat(daily) @remind(0) @series(20261204110000-a1b2c3d) ^20261204110000-a1b2c3d\n'
+    const doc = markdownToTipTap(raw)
+    expect(doc.content?.[0]?.content?.[0]?.attrs).toMatchObject({ repeat: 'daily', remindBeforeMin: 0 })
+    expect(tipTapToMarkdown(doc)).toBe(raw)
+  })
+
+  it('preserves escaped dollar signs within inline LaTeX', () => {
+    const formula = '\\text{\\$10}'
+    const raw = '单价 $' + formula + '$\n'
+    const document = markdownToTipTap(raw)
+    expect(document.content?.[0]?.content?.[1]).toMatchObject({ type: 'mathInline', attrs: { formula } })
+    expect(tipTapToMarkdown(document)).toBe(raw)
+  })
+
+  it('round-trips aligned tables, escaped pipes, rich cell content and formulas', () => {
+    const raw = [
+      '## 指标',
+      '',
+      '变量 $x^2$',
+      '',
+      '| 项目 | 值 | 条件 |',
+      '| :--- | :---: | ---: |',
+      '| **对象** | 之一\\|之二<br>备注 | ' + String.fromCharCode(96) + 'a\\|b' + String.fromCharCode(96) + ' |',
+      '',
+      '$$',
+      '\\sum_{k=1}^n k',
+      '$$',
+      ''
+    ].join('\n')
+    const doc = markdownToTipTap(raw)
+    const table = doc.content?.find(node => node.type === 'table')
+    expect(table?.content?.[0]?.content?.map(cell => cell.attrs?.textAlign)).toEqual(['left', 'center', 'right'])
+    expect(table?.content?.[1]?.content?.[1]?.content?.[0]?.content?.map(node => node.type)).toEqual(['text', 'hardBreak', 'text'])
+    expect(doc.content?.[1]?.content?.[1]?.type).toBe('mathInline')
+    expect(doc.content?.at(-1)?.type).toBe('mathBlock')
+    expect(tipTapToMarkdown(doc)).toBe(raw)
+  })
+
   it('round-trips WikiLink, BlockRef, MilestoneBadge and ignores code fences', () => {
     const md =
       '## 今日总结 ^20261204110002-111aaaa\n\n' +

@@ -5,7 +5,8 @@ import type { Workspace } from './workspace'
 export function startReminders(workspace: Workspace) {
   let previous = Date.now() - 60000
   const seen = new Map<string, number>()
-  const tick = () => void workspace.run(() => {
+  const tick = () => void workspace.run(async () => {
+    await workspace.maintainRecurringTasks()
     if (!Notification.isSupported()) return
     const now = Date.now()
     const today = localDate(new Date(now))
@@ -14,6 +15,9 @@ export function startReminders(workspace: Workspace) {
       if (seen.has(key)) return
       new Notification({ title, body }).show()
       seen.set(key, now + 2 * 86400000)
+    }
+    for (const task of workspace.taskReminders(previous, now)) {
+      show('task:' + task.id + ':' + task.scheduledStart, task.content, '待办提醒 · ' + new Date(task.scheduledStart!).toLocaleString())
     }
     for (const event of workspace.eventReminders(previous, now)) {
       show('event:' + event.id + ':' + event.startTime, event.title, '日程开始时间 ' + new Date(event.startTime).toLocaleString())

@@ -21,6 +21,10 @@ export async function callApi<C extends Channel>(
   return reply.data
 }
 
+export function onPrepareClose(listener: (token: string) => void): () => void {
+  return window.electronAPI.onPrepareClose(listener)
+}
+
 export function onOpenNote(listener: (target: OpenNoteTarget) => void): () => void {
   return window.electronAPI.onOpenNote(listener)
 }

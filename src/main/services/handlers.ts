@@ -6,7 +6,7 @@ import { Organizer } from './organizer'
 import { backupWorkspace, restoreBackup } from '../storage/workspace-bundle'
 
 export type WindowActions = Pick<Handlers,
-  'workspace:recent' | 'workspace:switch' | 'doc:preview' | 'doc:open-main'>
+  'workspace:init' | 'workspace:recent' | 'workspace:switch' | 'workspace:close-ready' | 'doc:preview' | 'doc:open-main'>
 
 export function services(workspace: Workspace, window: BrowserWindow, actions?: WindowActions): Handlers {
   const run = <T>(action: () => T | Promise<T>) => workspace.run(action)
@@ -51,7 +51,8 @@ export function services(workspace: Workspace, window: BrowserWindow, actions?: 
     'daily:carry': ({ date }) => run(() => workspace.carryDaily(date)),
     'block:candidates': ({ query }) => run(() => workspace.blockCandidates(query)),
     'block:bind': ({ docId, line, revision }) => run(() => workspace.bindReference(docId, line, revision)),
-    'workspace:init': () => ({ root: workspace.root }),
+    'workspace:init': actions?.['workspace:init'] ?? (() => ({ root: workspace.root })),
+    'workspace:close-ready': actions?.['workspace:close-ready'] ?? (() => null),
     'workspace:recent': actions?.['workspace:recent'] ?? (() => []),
     'workspace:switch': actions?.['workspace:switch'] ?? (() => null),
     'doc:preview': actions?.['doc:preview'] ?? (() => null),
@@ -100,6 +101,7 @@ export function services(workspace: Workspace, window: BrowserWindow, actions?: 
     },
     'todo:list': ({ date, status }) => run(() => workspace.db.tasks(date, status)),
     'todo:toggle': ({ id, done }) => run(() => workspace.updateTask(id, { done })),
+    'todo:options': input => run(() => workspace.updateTaskOptions(input)),
     'todo:create': input => run(() => workspace.createTask(input)),
     'todo:clear-schedule': ({ id }) => run(() => workspace.updateTask(id, { clearSchedule: true })),
     'todo:postpone-overdue': ({ date }) => run(() => workspace.postpone(date)),

@@ -4,6 +4,7 @@ import Suggestion from '@tiptap/suggestion'
 import { VueNodeViewRenderer } from '@tiptap/vue-3'
 import WikiLinkView from '../../components/editor/WikiLinkView.vue'
 import {
+  allowNoteSuggestion,
   createSuggestionRenderer,
   type SuggestionOption,
   type SuggestionPopupState
@@ -54,6 +55,7 @@ export const WikiLink = Node.create<WikiLinkOptions>({
         pluginKey: new PluginKey('wikiLinkSuggestion'),
         char: '[[',
         allowedPrefixes: null,
+        allow: allowNoteSuggestion,
         allowSpaces: true,
         items: ({ query }) => this.options.queryDocs(query),
         command: ({ editor, range, props }) => {

@@ -8,21 +8,26 @@ import { useEditorStore } from '../../stores/editor.store'
 import { useWorkspaceStore } from '../../stores/workspace.store'
 import SuggestionPopup from './SuggestionPopup.vue'
 import EditorTabs from './EditorTabs.vue'
+import TableControls from './TableControls.vue'
+import TablePicker from './TablePicker.vue'
+import MathDialog from './MathDialog.vue'
 import NoteHistoryPanel from './NoteHistoryPanel.vue'
 
 const editorStore = useEditorStore()
 const workspaceStore = useWorkspaceStore()
 const organizer = useOrganizerStore()
-const collection = ref('')
-const { editor, suggestionState, insertDocumentReference, insertMediaFromFileDialog, assignBlockIdToCurrentBlock } =
+const { editor, suggestionState, mathInput, closeMath, saveMath, tableAnchor, insertTable, closeTable, assignBlockIdToCurrentBlock } =
   useNoteEditor()
 
 const showHistory = ref(false)
 const viewport = ref<HTMLElement>()
+const actionMenu = ref<HTMLDetailsElement>()
+const folderLabel = computed(() => editorStore.activeDoc?.relPath.split('/').slice(0, -1).join(' / ') ?? '')
 const scrollPositions = new Map<string, number>()
 const scrollDocument = ref<string>()
 watch(() => editorStore.activeDoc?.id, async (id, previous) => {
   if (previous && viewport.value) scrollPositions.set(previous, viewport.value.scrollTop)
+  actionMenu.value?.removeAttribute('open')
   scrollDocument.value = id
   await nextTick()
   if (scrollDocument.value === id && viewport.value) viewport.value.scrollTop = id ? scrollPositions.get(id) ?? 0 : 0
@@ -108,12 +113,6 @@ async function favoriteCurrentBlock() {
   }
 }
 
-function insertCollection() {
-  if (!collection.value) return
-  editor.value?.chain().focus().insertContent({ type: 'collectionBlock', attrs: { collectionId: collection.value } }).run()
-  collection.value = ''
-}
-
 function markCurrentBlockId() {
   const id = assignBlockIdToCurrentBlock()
   if (id) {
@@ -144,156 +143,61 @@ function markCurrentBlockId() {
     </div>
 
     <template v-else>
-      <header class="border-b border-gray-300 px-4 py-2 space-y-2" :inert="editorStore.loading || editorStore.restoring">
-        <div class="flex items-center gap-2">
-          <input
-            v-model="titleDraft"
-            type="text"
-            class="flex-1 min-w-0 border border-gray-300 px-2 py-1 text-base font-semibold text-gray-900"
-            :disabled="Boolean(editorStore.activeDoc.dailyDate)"
-            @blur="commitTitle"
-            @keydown.enter.prevent="commitTitle"
-          />
-          <span class="border border-gray-300 bg-gray-50 px-2 py-1 text-xs text-gray-600 shrink-0">
-            {{ saveBadge }}
-          </span>
-          <button
-            type="button"
-            class="border border-gray-300 bg-white px-2 py-1 text-xs text-gray-700 cursor-pointer shrink-0"
-            @click="editorStore.flush()"
-          >
-            保存
-          </button>
-          <button
-            v-if="!workspaceStore.rightSidebarOpen"
-            type="button"
-            class="border border-gray-300 bg-white px-2 py-1 text-xs text-gray-700 cursor-pointer shrink-0"
-            @click="workspaceStore.toggleRightSidebar()"
-          >
-            辅助栏
-          </button>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500">
-          <span class="truncate">{{ editorStore.activeDoc.relPath }} · ID: {{ editorStore.activeDoc.id }}</span>
-          <div class="flex flex-wrap items-center gap-1">
-            <span
-              v-for="tag in editorStore.activeDoc.tags"
-              :key="tag"
-              class="inline-flex items-center gap-1 border border-gray-300 bg-gray-50 px-1.5 py-0.5 text-gray-700"
-            >
-              #{{ tag }}
-              <button type="button" class="text-gray-500 cursor-pointer" @click="removeTag(tag)">×</button>
-            </span>
-            <input
-              v-model="tagInput"
-              type="text"
-              placeholder="+ 标签"
-              class="w-20 border border-gray-300 px-1.5 py-0.5 text-xs text-gray-800"
-              @keydown.enter.prevent="addTag"
-            />
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-1 pt-1 border-t border-gray-200 text-xs">
-          <button
-            type="button"
-            class="border border-gray-300 px-2 py-0.5 bg-white cursor-pointer"
-            @click="editor?.chain().focus().toggleHeading({ level: 2 }).run()"
-          >
-            H2
-          </button>
-          <button
-            type="button"
-            class="border border-gray-300 px-2 py-0.5 bg-white cursor-pointer"
-            @click="editor?.chain().focus().toggleBold().run()"
-          >
-            加粗
-          </button>
-          <button
-            type="button"
-            class="border border-gray-300 px-2 py-0.5 bg-white cursor-pointer"
-            @click="editor?.chain().focus().toggleTaskList().run()"
-          >
-            待办
-          </button>
-          <button
-            type="button"
-            class="border border-gray-300 px-2 py-0.5 bg-white cursor-pointer"
-            @click="editor?.chain().focus().toggleBulletList().run()"
-          >
-            列表
-          </button>
-          <button
-            type="button"
-            class="border border-gray-300 px-2 py-0.5 bg-white cursor-pointer"
-            @click="editor?.chain().focus().toggleCodeBlock().run()"
-          >
-            代码块
-          </button>
-          <button type="button" class="border border-gray-300 px-2 py-0.5 bg-white cursor-pointer"
-            @click="insertDocumentReference()">引用笔记</button>
-          <button
-            type="button"
-            class="border border-gray-300 px-2 py-0.5 bg-white cursor-pointer"
-            @click="insertMediaFromFileDialog()"
-          >
-            插入图片/视频
-          </button>
-          <button
-            type="button"
-            class="border border-gray-300 px-2 py-0.5 bg-white cursor-pointer"
-            @click="markCurrentBlockId"
-          >
-            标记块ID
-          </button>
-          <button type="button" class="border border-gray-300 px-2 py-0.5 bg-white cursor-pointer"
-            @click="editorStore.exportMarkdown()">导出 Markdown</button>
-          <button type="button" class="border border-gray-300 px-2 py-0.5" @click="showHistory = !showHistory">版本历史</button>
-          <button type="button" class="border border-gray-300 px-2 py-0.5" :disabled="organizer.busy"
-            @click="organizer.togglePin(editorStore.activeDoc.id)">{{ organizer.data.pinned.includes(editorStore.activeDoc.id) ? '取消置顶' : '置顶' }}</button>
-          <button type="button" class="border border-gray-300 px-2 py-0.5" :disabled="organizer.busy"
-            @click="organizer.toggleFavorite(editorStore.activeDoc.id)">{{ organizer.favorite(editorStore.activeDoc.id) ? '取消收藏' : '收藏笔记' }}</button>
-          <button type="button" class="border border-gray-300 px-2 py-0.5" :disabled="organizer.busy" @click="favoriteCurrentBlock">收藏当前段落</button>
-          <select v-if="organizer.data.collections.length" v-model="collection" class="border border-gray-300 text-xs"
-            aria-label="插入智能清单" @change="insertCollection">
-            <option value="">插入智能清单</option>
-            <option v-for="item in organizer.data.collections" :key="item.id" :value="item.id">{{ item.name }}</option>
-          </select>
-          <span v-if="copiedHint" class="text-gray-600 ml-2">{{ copiedHint }}</span>
-        </div>
-
-        <div
-          v-if="editorStore.externalChangePending || editorStore.errorMessage"
-          class="border border-amber-400 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 flex items-center justify-between gap-2"
-        >
-          <span>{{ editorStore.errorMessage || '磁盘上的文件已被外部修改' }}</span>
-          <div class="flex gap-2 shrink-0">
-            <button
-              type="button"
-              class="border border-gray-400 bg-white px-2 py-0.5 cursor-pointer"
-              @click="editorStore.reloadActiveFromDisk()"
-            >
-              重新加载
-            </button>
-            <button
-              v-if="editorStore.saveStatus === 'conflict'"
-              type="button"
-              class="border border-gray-400 bg-white px-2 py-0.5 cursor-pointer"
-              @click="editorStore.forceSaveOverConflict()"
-            >
-              覆盖保存
-            </button>
-          </div>
+      <header class="note-topline" :inert="editorStore.loading || editorStore.restoring || editorStore.windowClosing">
+        <span class="min-w-0 truncate" :title="editorStore.activeDoc.relPath">{{ folderLabel }}</span>
+        <div class="flex shrink-0 items-center gap-2">
+          <span class="note-save-status" role="status">{{ saveBadge }}</span>
+          <details ref="actionMenu" class="note-actions" @keydown.esc.prevent="actionMenu?.removeAttribute('open')"
+            @focusout="event => { if (!actionMenu?.contains(event.relatedTarget as Node)) actionMenu?.removeAttribute('open') }">
+            <summary aria-label="笔记操作" title="笔记操作">⋯</summary>
+            <div class="note-action-list" @click="actionMenu?.removeAttribute('open')">
+              <button type="button" @click="editorStore.flush()">立即保存</button>
+              <button type="button" @click="showHistory = !showHistory">版本历史</button>
+              <button type="button" @click="editorStore.exportMarkdown()">导出 Markdown</button>
+              <button type="button" :disabled="organizer.busy" @click="organizer.togglePin(editorStore.activeDoc.id)">
+                {{ organizer.data.pinned.includes(editorStore.activeDoc.id) ? '取消置顶' : '置顶' }}
+              </button>
+              <button type="button" :disabled="organizer.busy" @click="organizer.toggleFavorite(editorStore.activeDoc.id)">
+                {{ organizer.favorite(editorStore.activeDoc.id) ? '取消收藏' : '收藏笔记' }}
+              </button>
+              <button type="button" :disabled="organizer.busy" @click="favoriteCurrentBlock">收藏当前段落</button>
+              <button type="button" @click="markCurrentBlockId">复制块引用</button>
+            </div>
+          </details>
         </div>
       </header>
 
-      <div ref="viewport" class="flex-1 overflow-y-auto px-6 py-4">
-        <EditorContent v-if="editor" :editor="editor" />
+      <div v-if="editorStore.externalChangePending || editorStore.errorMessage" role="alert"
+        class="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+        <span>{{ editorStore.errorMessage || '磁盘上的文件已被外部修改' }}</span>
+        <div class="flex shrink-0 gap-3">
+          <button type="button" class="underline" @click="editorStore.reloadActiveFromDisk()">重新加载</button>
+          <button v-if="editorStore.saveStatus === 'conflict'" type="button" class="underline"
+            @click="editorStore.forceSaveOverConflict()">覆盖保存</button>
+        </div>
+      </div>
+
+      <div ref="viewport" class="note-canvas flex-1 overflow-auto" :inert="editorStore.loading || editorStore.restoring || editorStore.windowClosing">
+        <div class="note-page">
+          <input v-model="titleDraft" type="text" aria-label="笔记标题" class="note-title"
+            :disabled="Boolean(editorStore.activeDoc.dailyDate)" @blur="commitTitle" @keydown.enter.prevent="commitTitle"
+            @keydown.esc="titleDraft = editorStore.activeDoc.title; ($event.target as HTMLInputElement).blur()" />
+          <div class="note-tags">
+            <span v-for="tag in editorStore.activeDoc.tags" :key="tag">
+              {{ tag }}<button type="button" :aria-label="'移除标签 ' + tag" @click="removeTag(tag)">×</button>
+            </span>
+            <input v-model="tagInput" type="text" aria-label="添加标签" placeholder="+ 标签" @keydown.enter.prevent="addTag" />
+          </div>
+          <p v-if="copiedHint" class="mb-2 text-xs text-slate-500" role="status">{{ copiedHint }}</p>
+          <EditorContent v-if="editor" :editor="editor" />
+          <TableControls v-if="editor && !editorStore.loading && !editorStore.restoring && !editorStore.windowClosing" :editor="editor" />
+        </div>
       </div>
     </template>
 
     <SuggestionPopup :state="suggestionState" />
+    <TablePicker v-if="tableAnchor" :anchor="tableAnchor" @insert="insertTable" @close="closeTable" />
+    <MathDialog v-if="mathInput" :input="mathInput" @close="closeMath" @save="saveMath" />
     <NoteHistoryPanel v-if="showHistory && editorStore.activeDoc" @close="showHistory = false" />
   </section>
 </template>

@@ -75,6 +75,7 @@ export const useTodoStore = defineStore('todo', () => {
     try {
       await flushTaskNote(id)
       const updated = await todoApi.toggle(id, done)
+      if (done && updated.repeat) await Promise.all([loadTasks(), useWorkspaceStore().refreshTree()])
       tasks.value = tasks.value.map(item => (item.id === id ? updated : item))
       await useEditorStore().syncIfActiveDocMutated(updated.docId)
     } catch (err) {
@@ -105,6 +106,13 @@ export const useTodoStore = defineStore('todo', () => {
       error.value = err instanceof Error ? err.message : '排期写入失败'
       throw err
     }
+  }
+
+  async function updateOptions(input: Input<'todo:options'>) {
+    await flushTaskNote(input.id)
+    const updated = await todoApi.options(input)
+    tasks.value = tasks.value.map(item => item.id === updated.id ? updated : item)
+    await useEditorStore().syncIfActiveDocMutated(updated.docId)
   }
 
   async function flushTaskNote(taskId: string) {
@@ -165,6 +173,7 @@ export const useTodoStore = defineStore('todo', () => {
     postponeOverdue,
     scheduleTask,
     clearSchedule,
-    addTask
+    addTask,
+    updateOptions
   }
 })

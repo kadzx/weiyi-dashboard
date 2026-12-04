@@ -35,6 +35,7 @@ export const useEditorStore = defineStore('editor', () => {
   const blockCache = ref<Record<string, Block>>({})
   const loading = ref(false)
   const restoring = ref(false)
+  const windowClosing = ref(false)
   const tabs = ref<string[]>([])
   const blockFocus = ref<{ id: string; sequence: number } | null>(null)
   let focusSequence = 0
@@ -133,7 +134,7 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   async function loadDocument(id: string, blockId?: string) {
-    if (restoring.value) return false
+    if (restoring.value || windowClosing.value) return false
     if (activeDoc.value?.id === id && saveStatus.value !== 'conflict') {
       if (blockId) blockFocus.value = { id: blockId, sequence: ++focusSequence }
       if (!tabs.value.includes(id)) tabs.value.push(id)
@@ -248,7 +249,7 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   function updateBodyFromEditor(newBody: string) {
-    if (!activeDoc.value || restoring.value) return
+    if (!activeDoc.value || restoring.value || windowClosing.value) return
     if (newBody === bodyMarkdown.value && saveStatus.value !== 'dirty') return
     bodyMarkdown.value = newBody
     saveStatus.value = 'dirty'
@@ -423,6 +424,7 @@ export const useEditorStore = defineStore('editor', () => {
     blockCache,
     loading,
     restoring,
+    windowClosing,
     restoreHistoryVersion,
     clearActiveDoc,
     setOutline,

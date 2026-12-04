@@ -73,6 +73,9 @@ export const ExtendedTaskItem = TaskItem.extend({
       schedule: {
         default: null
       },
+      repeat: { default: null },
+      remindBeforeMin: { default: null },
+      seriesId: { default: null },
       priority: {
         default: 0
       }

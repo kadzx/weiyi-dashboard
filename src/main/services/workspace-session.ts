@@ -15,7 +15,8 @@ export class WorkspaceSession {
     public workspace: Workspace,
     private settings: Settings,
     private readonly filename: string,
-    private readonly onChange: (relative: string) => void
+    private readonly onChange: (relative: string) => void,
+    private pendingUnavailableRoot?: string
   ) {}
 
   static async open(filename: string, defaultRoot: string, override: string | undefined,
@@ -27,16 +28,24 @@ export class WorkspaceSession {
       if (!isMissing(error)) console.error('无法读取工作区设置', error)
     }
     const preferred = override ? path.resolve(override) : settings.active
+    let unavailableRoot: string | undefined
     const selected = override ? preferred : await realpath(preferred).catch(error => {
-      if (isMissing(error)) return defaultRoot
+      if (isMissing(error)) {
+        if (preferred !== defaultRoot) unavailableRoot = preferred
+        return defaultRoot
+      }
       throw error
     })
     const workspace = await Workspace.open(selected, onChange)
-    return new WorkspaceSession(workspace, settings, filename, onChange)
+    return new WorkspaceSession(workspace, settings, filename, onChange, unavailableRoot)
   }
 
   get busy() { return this.switching }
-  recent() { return [...new Set([this.workspace.root, ...this.settings.recent])] }
+  get unavailableRoot() { return this.pendingUnavailableRoot }
+  recent() {
+    const unavailable = this.pendingUnavailableRoot ? [this.pendingUnavailableRoot] : []
+    return [...new Set([this.workspace.root, ...unavailable, ...this.settings.recent])]
+  }
 
   async select(window: BrowserWindow, recent: string | undefined, beforeSwap: () => void) {
     if (this.switching) throw new BackendError('BUSY', '正在切换工作区')
@@ -65,7 +74,7 @@ export class WorkspaceSession {
       try {
         const settings = {
           active: next.root,
-          recent: [...new Set([next.root, this.workspace.root, ...this.settings.recent])].slice(0, 8)
+          recent: [...new Set([next.root, ...this.recent()])].slice(0, 8)
         }
         await atomicWrite(this.filename, JSON.stringify(settings, null, 2))
         this.settings = settings
@@ -76,6 +85,7 @@ export class WorkspaceSession {
       beforeSwap()
       const previous = this.workspace
       this.workspace = next
+      this.pendingUnavailableRoot = undefined
       next.setOnChange(this.onChange)
       await previous.close().catch(console.error)
       return { root: next.root }

@@ -1,6 +1,7 @@
 import matter from 'gray-matter'
 import { z } from 'zod'
 import type { Block, DocumentInfo, Link, Task } from '../../shared/ipc-channels'
+import { readTaskTiming, stripTaskTiming, writeTaskTiming, type TaskRepeat } from '../../shared/utils/taskTiming'
 import { wikiTarget } from '../../shared/utils/wiki-links'
 import { BackendError, newId } from '../storage/files'
 
@@ -98,7 +99,7 @@ export function parseNote(input: string, relPath: string, expectedId?: string) {
         const due = dueMarker.exec(body)?.[1]
         const schedule = scheduleMarker.exec(body)
         tasks.push({
-          ...block, content: body.replace(dueMarker, '').replace(scheduleMarker, '').replace(priorityMarker, '').replace(carryMarker, '').trim(),
+          ...block, ...readTaskTiming(body), content: stripTaskTiming(body).replace(dueMarker, '').replace(scheduleMarker, '').replace(priorityMarker, '').replace(carryMarker, '').trim(),
           status: task[2] === ' ' ? 'todo' : task[2] === '-' ? 'cancelled' : 'done',
           priority: Number(priorityMarker.exec(body)?.[1] ?? 0),
           dueDate: due && z.iso.date().safeParse(due).success ? due : doc.dailyDate,
@@ -115,6 +116,33 @@ export function parseNote(input: string, relPath: string, expectedId?: string) {
     for (const badge of prose.matchAll(/\{\{day:([^}]+)\}\}/g)) badges.push(badge[1])
   }
   return { doc, content: parts.join(''), blocks, tasks, links, badges }
+}
+
+export function instantiateTemplate(content: string) {
+  const { parts, lines } = sourceLines(content)
+  const ids = new Map<string, string>()
+  for (const { text } of lines) {
+    const id = blockMarker.exec(text)?.[1]
+    if (!id) continue
+    if (ids.has(id)) throw new BackendError('CONFLICT', '日记模板包含重复的块 ID')
+    ids.set(id, newId())
+  }
+  const series = new Map<string, string>()
+  for (const { text, index } of lines) {
+    const originalSeries = taskMarker.test(text) ? readTaskTiming(text).seriesId : null
+    let updated = text
+    if (originalSeries) {
+      const replacement = ids.get(originalSeries) ?? series.get(originalSeries) ?? newId()
+      series.set(originalSeries, replacement)
+      updated = text.replace('@series(' + originalSeries + ')', '@series(' + replacement + ')')
+    }
+    parts[index] = updated
+      .replace(blockMarker, (marker, id: string) => marker.replace('^' + id, '^' + ids.get(id)))
+      .replace(/(\x60+).*?\1|(?<!\\)\(\((\d{14}-[a-z0-9]{7})\)\)/g,
+        (match, _code: string | undefined, id: string | undefined) =>
+          id && ids.has(id) ? '((' + ids.get(id) + '))' : match)
+  }
+  return parts.join('')
 }
 
 export function referenceableBlocks(content: string) {
@@ -188,7 +216,7 @@ export function linkMention(content: string, term: string, line: number, referen
   return parts.join('')
 }
 
-export function editTask(content: string, id: string, change: { done: boolean } | { date: string } | { startTime: number; endTime: number } | { clearSchedule: true }) {
+export function editTask(content: string, id: string, change: { done: boolean } | { date: string } | { startTime: number; endTime: number } | { clearSchedule: true } | { timing: { repeat: TaskRepeat | null; remindBeforeMin: number | null; seriesId: string | null; schedule?: { startTime: number; endTime: number } } }) {
   const { parts, lines } = sourceLines(content)
   const matches = lines.filter(({ text }) => taskMarker.test(text) && blockMarker.exec(text)?.[1] === id)
   if (matches.length !== 1) throw new BackendError('CONFLICT', '找不到唯一的源任务行')
@@ -197,7 +225,13 @@ export function editTask(content: string, id: string, change: { done: boolean } 
     parts[index] = text.replace(taskMarker, (_match, before: string, _state: string, after: string) =>
       before + (change.done ? 'x' : ' ') + after)
   } else if ('clearSchedule' in change) {
-    parts[index] = text.replace(/[ \t]*@schedule\(\d+,\d+\)/, '')
+    parts[index] = text.replace(/[ \t]*@schedule\(\d+,\d+\)/, '').replace(/[ \t]*@remind\(\d{1,4}\)/, '')
+  } else if ('timing' in change) {
+    const timing = change.timing
+    const cleaned = text.replace(/[ \t]*@(?:repeat\((?:daily|weekdays|weekly)\)|remind\(\d{1,4}\)|series\(\d{14}-[a-z0-9]{7}\))/g, '')
+    const scheduled = timing.schedule ? ' @schedule(' + timing.schedule.startTime + ',' + timing.schedule.endTime + ')' : ''
+    const base = timing.schedule ? cleaned.replace(/[ \t]*@schedule\(\d+,\d+\)/, '') : cleaned
+    parts[index] = base.replace(blockMarker, marker => scheduled + writeTaskTiming(timing.repeat, timing.remindBeforeMin, timing.seriesId) + marker)
   } else {
     const marker = 'date' in change ? dueMarker : scheduleMarker
     const value = 'date' in change ? '@due(' + change.date + ')' :

@@ -24,10 +24,12 @@ function flattenTree(node: DocumentTree | null): DocumentInfo[] {
 export const useWorkspaceStore = defineStore('workspace', () => {
   const ready = ref(false)
   const workspaceRoot = ref('')
+  const unavailableRoot = ref('')
   const sqliteVersion = ref('')
   const mediaBaseUrl = ref('')
   const tree = ref<DocumentTree | null>(null)
   const activeView = ref<ActiveView>('notes')
+  const leftSidebarOpen = ref(true)
   const rightSidebarOpen = ref(true)
   const searchQuery = ref('')
   const searchResults = ref<DocumentInfo[]>([])
@@ -72,7 +74,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   }
 
   async function switchWorkspace(selected?: string) {
-    if (switching.value || useEditorStore().restoring) return
+    if (switching.value || useEditorStore().restoring || useEditorStore().windowClosing) return
     switching.value = true
     actionError.value = ''
     try {
@@ -143,6 +145,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         docApi.getTree()
       ])
       workspaceRoot.value = initInfo.root
+      unavailableRoot.value = initInfo.unavailableRoot ?? ''
       sqliteVersion.value = version
       mediaBaseUrl.value = mediaUrl
       tree.value = docTree
@@ -229,7 +232,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   function restoreWorkspaceBackup() {
     return maintenance(async () => {
       const destination = await workspaceApi.restoreBackup()
-      if (destination) maintenanceMessage.value = '恢复目录已创建，可通过「选择文件夹」打开：' + destination
+      if (destination) maintenanceMessage.value = '恢复目录已创建，可通过「打开工作区文件夹」打开：' + destination
     })
   }
 
@@ -347,10 +350,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     resolveWikiTarget,
     subscribeOpenNote,
     workspaceRoot,
+    unavailableRoot,
     sqliteVersion,
     mediaBaseUrl,
     tree,
     activeView,
+    leftSidebarOpen,
     rightSidebarOpen,
     searchQuery,
     searchResults,

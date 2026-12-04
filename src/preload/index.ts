@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { fileChangedChannel, openNoteChannel, requests, type DesktopApi, type OpenNoteTarget } from '../shared/ipc-channels'
+import { fileChangedChannel, openNoteChannel, prepareCloseChannel, requests, type DesktopApi, type OpenNoteTarget } from '../shared/ipc-channels'
 
 const api: DesktopApi = {
   invoke: (channel, payload) => {
@@ -17,6 +17,11 @@ const api: DesktopApi = {
     const callback = (_event: Electron.IpcRendererEvent, target: OpenNoteTarget) => listener(target)
     ipcRenderer.on(openNoteChannel, callback)
     return () => ipcRenderer.removeListener(openNoteChannel, callback)
+  },
+  onPrepareClose: listener => {
+    const callback = (_event: Electron.IpcRendererEvent, token: string) => listener(token)
+    ipcRenderer.on(prepareCloseChannel, callback)
+    return () => ipcRenderer.removeListener(prepareCloseChannel, callback)
   }
 }
 contextBridge.exposeInMainWorld('electronAPI', api)

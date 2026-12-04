@@ -2,12 +2,19 @@ import { reactive } from 'vue'
 import type { BlockCandidate } from '../../../../shared/ipc-channels'
 import type { SuggestionKeyDownProps, SuggestionProps } from '@tiptap/suggestion'
 
-export type SuggestionKind = 'wiki' | 'block' | 'milestone'
+export type SuggestionKind = 'wiki' | 'block' | 'milestone' | 'slash'
+
+export function allowNoteSuggestion({ state }: { state: import('@tiptap/pm/state').EditorState }) {
+  const { $from } = state.selection
+  const marks = state.storedMarks ?? $from.marks()
+  return !$from.parent.type.spec.code && !marks.some(mark => mark.type.spec.code)
+}
 
 export interface SuggestionOption {
   id: string
   label: string
   subtitle?: string
+  icon?: string
   payload: string
   candidate?: BlockCandidate
 }
@@ -18,7 +25,7 @@ export interface SuggestionPopupState {
   query: string
   items: SuggestionOption[]
   selectedIndex: number
-  rect: { top: number; left: number } | null
+  rect: { top: number; bottom: number; left: number } | null
   choose: ((index: number) => void) | null
   close: () => void
 }
@@ -42,14 +49,17 @@ export function createSuggestionState(): SuggestionPopupState {
   })
 }
 
-export function createSuggestionRenderer(
+export function createSuggestionRenderer<T extends SuggestionOption>(
   state: SuggestionPopupState,
   kind: SuggestionKind
 ) {
   return () => {
-    let currentProps: SuggestionProps<SuggestionOption> | null = null
+    let currentProps: SuggestionProps<T> | null = null
+    let dismissedAt: number | null = null
 
-    const sync = (props: SuggestionProps<SuggestionOption>) => {
+    const sync = (props: SuggestionProps<T>) => {
+      if (dismissedAt === props.range.from) return
+      if (currentProps?.query !== props.query) state.selectedIndex = 0
       currentProps = props
       const rect = props.clientRect?.()
       state.active = true
@@ -57,7 +67,7 @@ export function createSuggestionRenderer(
       state.query = props.query
       state.items = props.items
       state.selectedIndex = Math.min(state.selectedIndex, Math.max(0, props.items.length - 1))
-      state.rect = rect ? { top: rect.bottom + 4, left: rect.left } : state.rect
+      state.rect = rect ? { top: rect.top, bottom: rect.bottom, left: rect.left } : state.rect
       state.choose = (index: number) => {
         const item = currentProps?.items[index]
         if (item && currentProps) {
@@ -67,16 +77,17 @@ export function createSuggestionRenderer(
     }
 
     return {
-      onStart: (props: SuggestionProps<SuggestionOption>) => {
+      onStart: (props: SuggestionProps<T>) => {
         state.selectedIndex = 0
         sync(props)
       },
-      onUpdate: (props: SuggestionProps<SuggestionOption>) => {
+      onUpdate: (props: SuggestionProps<T>) => {
         sync(props)
       },
       onKeyDown: (props: SuggestionKeyDownProps): boolean => {
-        if (!state.active) return false
+        if (!state.active || state.kind !== kind || props.event.isComposing) return false
         if (props.event.key === 'Escape') {
+          dismissedAt = currentProps?.range.from ?? null
           state.close()
           return true
         }
@@ -98,7 +109,8 @@ export function createSuggestionRenderer(
       },
       onExit: () => {
         currentProps = null
-        state.close()
+        dismissedAt = null
+        if (state.kind === kind) state.close()
       }
     }
   }

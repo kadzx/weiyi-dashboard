@@ -4,6 +4,7 @@ import Suggestion from '@tiptap/suggestion'
 import { VueNodeViewRenderer } from '@tiptap/vue-3'
 import BlockRefView from '../../components/editor/BlockRefView.vue'
 import {
+  allowNoteSuggestion,
   createSuggestionRenderer,
   type SuggestionOption,
   type SuggestionPopupState
@@ -56,6 +57,7 @@ export const BlockRef = Node.create<BlockRefOptions>({
         pluginKey: new PluginKey('blockRefSuggestion'),
         char: '((',
         allowedPrefixes: null,
+        allow: allowNoteSuggestion,
         allowSpaces: true,
         items: async ({ query }) => this.options.queryBlocks(query),
         command: ({ editor, range, props }) => {

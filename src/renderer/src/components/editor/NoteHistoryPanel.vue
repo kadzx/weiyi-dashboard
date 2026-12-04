@@ -17,6 +17,7 @@ function label(value: string) {
       <strong>版本历史</strong>
       <button class="border border-gray-300 px-2" @click="emit('close')">关闭</button>
     </header>
+    <p class="text-xs text-slate-500">每篇笔记保留最近 5 个历史版本。</p>
     <p v-if="error" role="alert" class="text-red-700">{{ error }}</p>
     <p v-if="!entries.length">这篇笔记还没有历史版本。</p>
     <select v-else class="border border-gray-300 p-1" :value="selected ?? ''" aria-label="选择版本"

@@ -1,4 +1,5 @@
 import { onMounted, onUnmounted } from 'vue'
+import { callApi, onPrepareClose } from '../api/ipc'
 import { useOrganizerStore } from '../stores/organizer.store'
 import { useEditorStore } from '../stores/editor.store'
 import { useWorkspaceStore } from '../stores/workspace.store'
@@ -7,9 +8,10 @@ export function useGlobalShortcuts() {
   const workspaceStore = useWorkspaceStore()
   const organizer = useOrganizerStore()
   const editorStore = useEditorStore()
+  let unsubscribeClose: (() => void) | undefined
 
   function onKeyDown(event: KeyboardEvent) {
-    if (workspaceStore.switching || (!event.ctrlKey && !event.metaKey)) return
+    if (workspaceStore.switching || editorStore.windowClosing || (!event.ctrlKey && !event.metaKey)) return
     const key = event.key.toLowerCase()
     if (key === 'n' && event.shiftKey && workspaceStore.ready) {
       event.preventDefault()
@@ -51,17 +53,25 @@ export function useGlobalShortcuts() {
     }
   }
 
-  function onBeforeUnload() {
-    void editorStore.flush()
+  async function prepareClose(token: string) {
+    editorStore.windowClosing = true
+    let accepted = false
+    try {
+      const saved = await editorStore.flush()
+      await callApi('workspace:close-ready', { token, saved })
+      accepted = saved
+    } catch (error) {
+      editorStore.setError(error instanceof Error ? error.message : '关闭前保存失败')
+    } finally { if (!accepted) editorStore.windowClosing = false }
   }
 
   onMounted(() => {
     window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('beforeunload', onBeforeUnload)
+    unsubscribeClose = onPrepareClose(token => { void prepareClose(token) })
   })
 
   onUnmounted(() => {
     window.removeEventListener('keydown', onKeyDown)
-    window.removeEventListener('beforeunload', onBeforeUnload)
+    unsubscribeClose?.()
   })
 }

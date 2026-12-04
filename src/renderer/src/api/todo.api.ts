@@ -5,6 +5,7 @@ export const todoApi = {
   list: (params: { date?: string; status?: 'todo' | 'done' | 'cancelled' } = {}): Promise<Task[]> =>
     callApi('todo:list', params),
   create: (input: Input<'todo:create'>) => callApi('todo:create', input),
+  options: (input: Input<'todo:options'>) => callApi('todo:options', input),
   clearSchedule: (id: string) => callApi('todo:clear-schedule', { id }),
   toggle: (id: string, done: boolean): Promise<Task> => callApi('todo:toggle', { id, done }),
   postponeOverdue: (date: string): Promise<number> => callApi('todo:postpone-overdue', { date }),

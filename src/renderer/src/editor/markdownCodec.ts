@@ -1,3 +1,5 @@
+import { readTaskTiming, stripTaskTiming, writeTaskTiming, type TaskRepeat } from '../../../shared/utils/taskTiming'
+import { readTable, tableHeader, writeTable } from './markdownTable'
 import type { JSONContent } from '@tiptap/core'
 import {
   extractAssetRelativePath,
@@ -100,7 +102,7 @@ export function parseInline(text: string): JSONContent[] {
   }
 
   const tokenRe =
-    /(`+)(.+?)\1|(?<!\\)\[\[([^\]\r\n]+)\]\]|(?<!\\)\(\(([^)\r\n]+)\)\)|\{\{day:([^}\r\n]+)\}\}|\[([^\]\r\n]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*/g
+    /(`+)(.+?)\1|(?<!\\)\[\[([^\]\r\n]+)\]\]|(?<!\\)\(\(([^)\r\n]+)\)\)|\{\{day:([^}\r\n]+)\}\}|\[([^\]\r\n]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*]+)\*|(?<![\\$])\$(?![\s$])((?:\\.|[^\\$\n])+?)(?<!\s)\$(?![\d$])|\\([\\`*~$\[\]()<>!{}#_+-])/g
 
   for (const match of text.matchAll(tokenRe)) {
     const index = match.index ?? 0
@@ -124,6 +126,10 @@ export function parseInline(text: string): JSONContent[] {
       pushText(match[9], [{ type: 'strike' }])
     } else if (match[10] !== undefined) {
       pushText(match[10], [{ type: 'italic' }])
+    } else if (match[11] !== undefined) {
+      nodes.push({ type: 'mathInline', attrs: { formula: match[11] } })
+    } else if (match[12] !== undefined) {
+      pushText(match[12])
     }
 
     pos = index + match[0].length
@@ -144,7 +150,8 @@ function parseTaskContent(raw: string, stateChar: string): JSONContent {
   const priority = priorityMatch ? Number(priorityMatch[1]) : 0
   const status = stateChar === ' ' ? 'todo' : stateChar === '-' ? 'cancelled' : 'done'
 
-  const label = withoutId
+  const timing = readTaskTiming(withoutId)
+  const label = stripTaskTiming(withoutId)
     .replace(DUE_RE, '')
     .replace(SCHEDULE_RE, '')
     .replace(PRIORITY_RE, '')
@@ -160,7 +167,8 @@ function parseTaskContent(raw: string, stateChar: string): JSONContent {
       blockId,
       dueDate: due,
       schedule,
-      priority
+      priority,
+      ...timing
     },
     content: [
       {
@@ -213,6 +221,28 @@ export function markdownToTipTap(body: string): JSONContent {
         attrs: { language: lang },
         ...(codeText ? { content: [{ type: 'text', text: codeText }] } : {})
       })
+      continue
+    }
+
+    const singleFormula = /^\$\$(.+?)\$\$$/.exec(line.trim())
+    if (singleFormula) {
+      docContent.push({ type: 'mathBlock', attrs: { formula: singleFormula[1].trim() } })
+      i++
+      continue
+    }
+    if (line.trim() === '$$') {
+      const close = lines.findIndex((text, index) => index > i && text.trim() === '$$')
+      if (close > i) {
+        docContent.push({ type: 'mathBlock', attrs: { formula: lines.slice(i + 1, close).join('\n') } })
+        i = close + 1
+        continue
+      }
+    }
+
+    const table = readTable(lines, i, parseInline)
+    if (table) {
+      docContent.push(table.node)
+      i = table.end
       continue
     }
 
@@ -360,6 +390,8 @@ export function markdownToTipTap(body: string): JSONContent {
       if (
         !next.trim() ||
         FENCE_RE.test(next) ||
+        /^\s*\$\$/.test(next) ||
+        tableHeader(next, lines[i + 1]) ||
         HR_RE.test(next) ||
         IMAGE_LINE_RE.test(next) ||
         VIDEO_TAG_RE.test(next) ||
@@ -391,7 +423,7 @@ export function markdownToTipTap(body: string): JSONContent {
   }
 }
 
-function serializeInline(nodes: readonly JSONContent[] | undefined): string {
+function serializeInline(nodes: readonly JSONContent[] | undefined, tableCell = false): string {
   if (!nodes || nodes.length === 0) return ''
   let out = ''
   for (const node of nodes) {
@@ -403,6 +435,7 @@ function serializeInline(nodes: readonly JSONContent[] | undefined): string {
         out += '`' + text + '`'
         continue
       }
+      if (tableCell) text = text.replace(/[\\`*~$\[\]()<>!{}#_+]/g, '\\$&')
       const linkMark = marks.find(m => m.type === 'link')
       if (linkMark && typeof linkMark.attrs?.href === 'string') {
         text = `[${text}](${linkMark.attrs.href})`
@@ -413,6 +446,8 @@ function serializeInline(nodes: readonly JSONContent[] | undefined): string {
       out += text
     } else if (node.type === 'hardBreak') {
       out += '\n'
+    } else if (node.type === 'mathInline') {
+      out += '$' + (node.attrs?.formula ?? '') + '$'
     } else if (node.type === 'wikiLink') {
       const target = typeof node.attrs?.target === 'string' ? node.attrs.target.trim() : ''
       if (target) out += `[[${target}]]`
@@ -455,6 +490,9 @@ function serializeTaskItem(node: JSONContent, indent: string): string[] {
   if (typeof attrs.schedule === 'string' && /^\d+,\d+$/.test(attrs.schedule)) {
     parts.push(`@schedule(${attrs.schedule})`)
   }
+
+  const timing = writeTaskTiming(attrs.repeat as TaskRepeat ?? null, attrs.remindBeforeMin ?? null, attrs.seriesId ?? null)
+  if (timing) parts.push(timing.trim())
 
   const blockId =
     typeof attrs.blockId === 'string' && /^\d{14}-[a-z0-9]{7}$/.test(attrs.blockId)
@@ -507,6 +545,10 @@ function serializeBlock(node: JSONContent): string {
       const text = serializeInline(node.content)
       return appendBlockId(`${prefix} ${text}`, node.attrs?.blockId)
     }
+    case 'mathBlock':
+      return '$$\n' + (node.attrs?.formula ?? '') + '\n$$'
+    case 'table':
+      return writeTable(node, content => serializeInline(content, true))
     case 'codeBlock': {
       const lang = typeof node.attrs?.language === 'string' ? node.attrs.language : ''
       const body = (node.content ?? []).map(c => c.text ?? '').join('')

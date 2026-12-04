@@ -4,6 +4,7 @@ import Suggestion from '@tiptap/suggestion'
 import { VueNodeViewRenderer } from '@tiptap/vue-3'
 import MilestoneBadgeView from '../../components/editor/MilestoneBadgeView.vue'
 import {
+  allowNoteSuggestion,
   createSuggestionRenderer,
   type SuggestionOption,
   type SuggestionPopupState
@@ -58,6 +59,7 @@ export const MilestoneBadge = Node.create<MilestoneBadgeOptions>({
         pluginKey: new PluginKey('milestoneBadgeSuggestion'),
         char: '{{',
         allowedPrefixes: null,
+        allow: allowNoteSuggestion,
         allowSpaces: false,
         items: ({ query }) => {
           const clean = query.replace(/^day:?/i, '').trim()

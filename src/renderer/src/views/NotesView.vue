@@ -28,7 +28,7 @@ function toggleTrash() {
 
 <template>
   <div class="flex-1 min-w-0 flex overflow-hidden">
-    <aside class="w-64 shrink-0 border-r border-gray-300 bg-white flex flex-col overflow-hidden">
+    <aside v-show="workspace.leftSidebarOpen" id="note-directory-panel" aria-label="笔记目录" class="w-52 xl:w-60 shrink-0 border-r border-slate-200 bg-slate-50/60 flex flex-col overflow-hidden">
       <PinnedMilestones />
       <div class="max-h-48 overflow-auto px-2 pt-1"><FavoritePanel /></div>
       <section v-if="organizer.data.collections.length" class="border-b border-gray-300 p-2 text-xs max-h-40 overflow-auto">
@@ -118,6 +118,6 @@ function toggleTrash() {
       </div>
     </aside>
     <NoteEditorPane />
-    <RightInfoSidebar v-if="workspace.rightSidebarOpen" />
+    <RightInfoSidebar v-show="workspace.rightSidebarOpen" id="note-information-panel" />
   </div>
 </template>

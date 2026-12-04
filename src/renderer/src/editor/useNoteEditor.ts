@@ -1,12 +1,21 @@
+import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
+import { common, createLowlight } from 'lowlight'
+import { Slice, Fragment } from '@tiptap/pm/model'
+import { history } from '@tiptap/pm/history'
+import { buildTable, readClipboardTable, validTableSize } from './markdownTable'
+import { markdownTableExtensions } from './extensions/MarkdownTable'
+import { markdownMathExtensions, type MathInput } from './extensions/MarkdownMath'
 import Link from '@tiptap/extension-link'
 import Placeholder from '@tiptap/extension-placeholder'
 import TaskList from '@tiptap/extension-task-list'
 import StarterKit from '@tiptap/starter-kit'
 import { useEditor } from '@tiptap/vue-3'
-import { onBeforeUnmount, watch } from 'vue'
+import { onBeforeUnmount, shallowRef, watch } from 'vue'
 import { generateEntityId, isVideoAsset } from '../../../shared/utils/milestone'
 import { assetApi } from '../api/asset.api'
 import { useEditorStore } from '../stores/editor.store'
+import { slashCommands } from './extensions/SlashCommands'
+import { useOrganizerStore } from '../stores/organizer.store'
 import { useMilestoneStore } from '../stores/milestone.store'
 import { useWorkspaceStore } from '../stores/workspace.store'
 import { BlockIdExtension, ExtendedTaskItem } from './extensions/BlockMeta'
@@ -17,10 +26,11 @@ import { LocalVideo } from './extensions/LocalVideo'
 import { MilestoneBadge } from './extensions/MilestoneBadge'
 import { createSuggestionState, type SuggestionOption } from './extensions/SuggestionBridge'
 import { WikiLink } from './extensions/WikiLink'
-import { extractOutline, markdownToTipTap, tipTapToMarkdown } from './markdownCodec'
+import { extractOutline, parseInline, markdownToTipTap, tipTapToMarkdown } from './markdownCodec'
 import { docApi } from '../api/doc.api'
 import { findReferenceDocuments } from './referenceSearch'
 
+const lowlight = createLowlight(common)
 const MAX_BUFFER_BYTES = 30 * 1024 * 1024
 
 function extFromMime(mime: string): string {
@@ -43,8 +53,14 @@ export function useNoteEditor(readOnly = false) {
   const workspaceStore = useWorkspaceStore()
   const milestoneStore = useMilestoneStore()
   const suggestionState = createSuggestionState()
+  const organizer = useOrganizerStore()
+  const mathInput = shallowRef<MathInput>()
+  let mathVersion = -1
+  const tableAnchor = shallowRef<{ left: number; top: number; bottom: number }>()
+  let tableVersion = -1
 
   let applyingRemoteContent = false
+  let loadedNoteId: string | undefined
 
   function insertAssetNode(relPath: string, title = '') {
     const instance = editor.value
@@ -81,14 +97,25 @@ export function useNoteEditor(readOnly = false) {
     editable: !readOnly,
     extensions: [
       StarterKit.configure({
+        codeBlock: false,
         heading: { levels: [1, 2, 3, 4, 5, 6] }
       }),
+      CodeBlockLowlight.configure({ lowlight }),
+      ...markdownTableExtensions,
+      ...markdownMathExtensions(openMathInput),
+      ...(readOnly ? [] : [slashCommands({
+        state: suggestionState,
+        openMath,
+        openTable,
+        openMedia: () => void insertMediaFromFileDialog(),
+        collections: () => organizer.data.collections
+      })]),
       TaskList,
       ExtendedTaskItem.configure({ nested: true }),
       BlockIdExtension,
       Link.configure({ openOnClick: false }),
       Placeholder.configure({
-        placeholder: '输入正文，支持 - [ ] 待办、[[双链]]、((块引用))、{{day:正数日}}，可直接粘贴图片/视频…'
+        placeholder: readOnly ? '' : '输入正文，或按 / 插入内容'
       }),
       WikiLink.configure({
         suggestionState,
@@ -139,14 +166,28 @@ export function useNoteEditor(readOnly = false) {
       CollectionBlock
     ],
     editorProps: {
-      handlePaste: (_view, event) => {
+      handlePaste: (view, event) => {
         if (readOnly) return true
         const files = Array.from(event.clipboardData?.files ?? []).filter(
           f => f.type.startsWith('image/') || f.type.startsWith('video/')
         )
-        if (files.length === 0) return false
-        event.preventDefault()
-        void importMediaFiles(files)
+        if (files.length > 0) {
+          event.preventDefault()
+          void importMediaFiles(files)
+          return true
+        }
+        const text = event.clipboardData?.getData('text/plain')
+        if (!text || view.state.selection.$from.parent.type.spec.code) return false
+        const table = readClipboardTable(text, parseInline)
+        if (!table) return false
+        const node = view.state.schema.nodeFromJSON(table)
+        const tableSlice = new Slice(Fragment.from(node), 0, 0)
+        if (editor.value?.isActive('table')) {
+          // Let the table plugin paste cells into the current selection.
+          return view.someProp('handlePaste', handle => handle !== editor.value?.options.editorProps.handlePaste &&
+            handle(view, event, tableSlice))
+        }
+        view.dispatch(view.state.tr.replaceSelection(tableSlice).scrollIntoView())
         return true
       },
       handleDrop: (_view, event) => {
@@ -168,42 +209,88 @@ export function useNoteEditor(readOnly = false) {
     }
   })
 
-  watch(
-    () => editorStore.editorVersion,
-    () => {
-      const instance = editor.value
-      if (!instance) return
-      applyingRemoteContent = true
-      try {
-        const parsed = markdownToTipTap(editorStore.bodyMarkdown)
-        instance.commands.setContent(parsed, false)
-        editorStore.setOutline(extractOutline(parsed))
-      } finally {
-        applyingRemoteContent = false
-      }
-    },
-    { immediate: true }
-  )
+  watch([editor, () => editorStore.editorVersion], ([instance]) => {
+    if (!instance) return
+    const { view } = instance
+    const parsed = markdownToTipTap(editorStore.bodyMarkdown)
+    const document = view.state.schema.nodeFromJSON(parsed)
+    const id = editorStore.activeDoc?.id
+    if (id === loadedNoteId && view.state.doc.eq(document)) {
+      editorStore.setOutline(extractOutline(parsed))
+      return
+    }
 
-  watch(
-    editor,
-    instance => {
-      if (!instance) return
-      applyingRemoteContent = true
-      try {
-        const parsed = markdownToTipTap(editorStore.bodyMarkdown)
-        instance.commands.setContent(parsed, false)
-        editorStore.setOutline(extractOutline(parsed))
-      } finally {
-        applyingRemoteContent = false
-      }
-    },
-    { once: true }
-  )
+    // A loaded document becomes the new undo baseline. Clearing the plugin
+    // state keeps undo and redo from crossing a note switch or reload.
+    applyingRemoteContent = true
+    try {
+      instance.unregisterPlugin('history')
+      instance.registerPlugin(history())
+      instance.chain().setMeta('addToHistory', false).setContent(parsed, false).run()
+      loadedNoteId = id
+      suggestionState.close()
+      editorStore.setOutline(extractOutline(parsed))
+    } finally {
+      applyingRemoteContent = false
+    }
+  }, { immediate: true })
 
-  function insertDocumentReference() {
-    if (!readOnly) editor.value?.chain().focus().insertContent('[[').run()
+  function openTable() {
+    const instance = editor.value
+    if (!instance) return
+    tableVersion = editorStore.editorVersion
+    tableAnchor.value = instance.view.coordsAtPos(instance.state.selection.from)
   }
+
+  function closeTable() {
+    tableAnchor.value = undefined
+    if (tableVersion === editorStore.editorVersion) editor.value?.commands.focus()
+  }
+
+  function insertTable(rows: number, cols: number) {
+    const instance = editor.value
+    if (!instance || tableVersion !== editorStore.editorVersion || !validTableSize(rows, cols)) return
+    const { $from } = instance.state.selection
+    // GFM tables need a top-level block, including when the command starts inside a list or quote.
+    if ($from.depth > 1) {
+      const position = $from.after(1)
+      const table = buildTable(Array.from({ length: rows }, () => Array<string>(cols).fill('')), [], () => [])
+      instance.chain().focus().insertContentAt(position, table).setTextSelection(position + 4).run()
+    } else instance.chain().focus().insertTable({ rows, cols, withHeaderRow: true }).run()
+    closeTable()
+  }
+
+  function openMathInput(input: MathInput) {
+    mathVersion = editorStore.editorVersion
+    mathInput.value = input
+  }
+
+  function openMath(inline: boolean) {
+    const selection = editor.value?.state.selection
+    if (selection) openMathInput({
+      from: selection.from, to: selection.to, inline, formula: '', editing: false
+    })
+  }
+
+  function closeMath() {
+    mathInput.value = undefined
+    if (mathVersion === editorStore.editorVersion) editor.value?.commands.focus()
+  }
+
+  function saveMath(formula: string) {
+    const request = mathInput.value
+    const instance = editor.value
+    if (!instance || !request || mathVersion !== editorStore.editorVersion) return closeMath()
+    const type = request.inline ? 'mathInline' : 'mathBlock'
+    if (instance.chain().focus().insertContentAt({ from: request.from, to: request.to }, {
+      type, attrs: { formula }
+    }).run()) closeMath()
+  }
+
+  watch(() => editorStore.editorVersion, () => {
+    mathInput.value = undefined
+    tableAnchor.value = undefined
+  })
 
   async function insertMediaFromFileDialog() {
     try {
@@ -236,9 +323,8 @@ export function useNoteEditor(readOnly = false) {
     return null
   }
 
-  watch([editor, () => editorStore.restoring, () => editorStore.loading], ([instance, restoring, loading]) => {
-    instance?.setEditable(!readOnly && !restoring && !loading, false)
-  })
+  watch([editor, () => editorStore.restoring, () => editorStore.loading, () => editorStore.windowClosing],
+    ([instance, restoring, loading, closing]) => { instance?.setEditable(!readOnly && !restoring && !loading && !closing, false) })
 
   onBeforeUnmount(() => {
     editor.value?.destroy()
@@ -247,7 +333,12 @@ export function useNoteEditor(readOnly = false) {
   return {
     editor,
     suggestionState,
-    insertDocumentReference,
+    mathInput,
+    closeMath,
+    saveMath,
+    tableAnchor,
+    insertTable,
+    closeTable,
     insertMediaFromFileDialog,
     assignBlockIdToCurrentBlock
   }

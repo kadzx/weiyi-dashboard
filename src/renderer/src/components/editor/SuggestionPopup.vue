@@ -1,56 +1,53 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { SuggestionPopupState } from '../../editor/extensions/SuggestionBridge'
 
-interface Props {
-  state: SuggestionPopupState
-}
-
-const props = defineProps<Props>()
-
-const kindLabel = computed(() => {
-  if (props.state.kind === 'wiki') return '引用文档 [['
-  if (props.state.kind === 'block') return '引用块 (('
-  return '插入正数日 {{day:'
-})
+const props = defineProps<{ state: SuggestionPopupState }>()
+const list = ref<HTMLUListElement>()
+const labels = { slash: '插入内容', wiki: '引用笔记', block: '引用块', milestone: '插入正数日' }
 
 const positionStyle = computed(() => {
-  if (!props.state.rect) return { top: '120px', left: '260px' }
-  const top = Math.min(window.innerHeight - 240, Math.max(12, props.state.rect.top))
-  const left = Math.min(window.innerWidth - 340, Math.max(12, props.state.rect.left))
-  return { top: `${top}px`, left: `${left}px` }
+  const rect = props.state.rect
+  if (!rect) return { top: '24px', left: '24px' }
+  const remaining = window.innerHeight - rect.bottom
+  const above = remaining < 280 && rect.top > remaining
+  const space = above ? rect.top : remaining
+  return {
+    top: (above ? rect.top - 6 : rect.bottom + 6) + 'px',
+    left: Math.max(8, Math.min(rect.left, window.innerWidth - 320)) + 'px',
+    maxHeight: Math.max(50, Math.min(380, space - 14)) + 'px',
+    transform: above ? 'translateY(-100%)' : undefined
+  }
 })
+
+watch(() => props.state.selectedIndex, index => {
+  list.value?.children[index]?.scrollIntoView({ block: 'nearest' })
+}, { flush: 'post' })
 </script>
 
 <template>
-  <div
-    v-if="props.state.active"
-    :data-suggestion="props.state.kind"
-    class="fixed z-50 w-80 border border-gray-400 bg-white text-sm"
-    :style="positionStyle"
-  >
-    <div class="border-b border-gray-300 bg-gray-100 px-2 py-1 text-xs text-gray-600 flex justify-between">
-      <span>{{ kindLabel }}</span>
-      <span>Esc 关闭</span>
+  <Teleport to="body">
+    <div v-if="state.active" :data-suggestion="state.kind" class="note-command-popup" :style="positionStyle"
+      :aria-label="labels[state.kind]">
+      <header>
+        <span>{{ labels[state.kind] }}</span>
+        <kbd>Esc</kbd>
+      </header>
+      <p v-if="!state.items.length" class="px-3 py-3 text-sm text-slate-500">
+        {{ state.kind === 'wiki' ? '找不到匹配的笔记，试试按标题或路径搜索。' : '没有匹配项' }}
+      </p>
+      <ul v-else ref="list" class="overflow-auto p-1.5">
+        <li v-for="(item, index) in state.items" :key="item.id">
+          <button type="button" class="note-command-option" :class="{ 'is-selected': index === state.selectedIndex }"
+            @mousedown.prevent="state.choose?.(index)" @click="event => event.detail === 0 && state.choose?.(index)">
+            <span v-if="item.icon" class="note-command-icon" aria-hidden="true">{{ item.icon }}</span>
+            <span class="min-w-0">
+              <span class="block truncate">{{ item.label }}</span>
+              <span v-if="item.subtitle" class="block truncate text-xs text-slate-500">{{ item.subtitle }}</span>
+            </span>
+          </button>
+        </li>
+      </ul>
     </div>
-    <div v-if="props.state.items.length === 0" class="p-2 text-xs text-gray-500">
-      {{ props.state.kind === 'wiki' ? '没有匹配的其他笔记，请试试标题或笔记本路径。' : '无匹配候选项' }}
-    </div>
-    <ul v-else class="max-h-56 overflow-y-auto divide-y divide-gray-200">
-      <li
-        v-for="(item, index) in props.state.items"
-        :key="item.id"
-      >
-        <button
-          type="button"
-          class="w-full text-left px-2 py-1.5 cursor-pointer"
-          :class="index === props.state.selectedIndex ? 'bg-gray-200 font-medium' : 'bg-white hover:bg-gray-50'"
-          @mousedown.prevent="props.state.choose?.(index)"
-        >
-          <div class="truncate text-gray-900">{{ item.label }}</div>
-          <div v-if="item.subtitle" class="truncate text-xs text-gray-500">{{ item.subtitle }}</div>
-        </button>
-      </li>
-    </ul>
-  </div>
+  </Teleport>
 </template>

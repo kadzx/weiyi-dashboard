@@ -12,7 +12,7 @@ function openSource(docId: string, blockId: string | null) {
 </script>
 
 <template>
-  <aside class="w-64 shrink-0 border-l border-gray-300 bg-gray-50 flex flex-col overflow-hidden">
+  <aside class="w-48 xl:w-60 shrink-0 border-l border-slate-200 bg-slate-50/60 flex flex-col overflow-hidden">
     <div class="border-b border-gray-300 px-3 py-2 flex items-center justify-between">
       <span class="text-xs font-semibold text-gray-700">右侧辅助栏</span>
       <button

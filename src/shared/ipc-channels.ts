@@ -1,10 +1,13 @@
 import { z } from 'zod'
+import { taskFrequencies, type TaskRepeat } from './utils/taskTiming'
 import { archiveInput, mentionInput, organizerAction, type CollectionRow, type LocalGraph, type Mention, type OrganizerData } from './organizer'
 
 const id = z.string().regex(/^\d{14}-[a-z0-9]{7}$/)
 const title = z.string().trim().min(1).max(200)
 const date = z.iso.date()
 const time = z.number().int().nonnegative().max(8640000000000000)
+const taskRepeat = z.enum(taskFrequencies)
+const taskReminder = z.number().int().min(0).max(1440)
 const interval = z.object({ startTime: time, endTime: time })
   .refine(value => value.endTime > value.startTime, '结束时间必须晚于开始时间')
 const eventFields = z.object({
@@ -25,6 +28,7 @@ const query = z.object({ query: z.string().trim().max(300) })
 
 export const requests = {
   'workspace:init': z.undefined(),
+  'workspace:close-ready': z.object({ token: z.uuid(), saved: z.boolean() }),
   'organizer:get': z.undefined(),
   'organizer:change': organizerAction,
   'organizer:archive': archiveInput,
@@ -73,7 +77,9 @@ export const requests = {
   'asset:import-file': z.undefined(),
   'todo:list': z.object({ date: date.optional(), status: z.enum(['todo', 'done', 'cancelled']).optional() }),
   'todo:toggle': byId.extend({ done: z.boolean() }),
-  'todo:create': z.object({ title: z.string().trim().min(1).max(500).refine(value => !/[\r\n]/.test(value)), date, schedule: interval.optional() }),
+  'todo:create': z.object({ title: z.string().trim().min(1).max(500).refine(value => !/[\r\n]/.test(value)), date,
+    schedule: interval.optional(), repeat: taskRepeat.optional(), remindBeforeMin: taskReminder.optional() }),
+  'todo:options': byId.extend({ schedule: interval.optional(), repeat: taskRepeat.nullable(), remindBeforeMin: taskReminder.nullable() }),
   'todo:clear-schedule': byId,
   'todo:postpone-overdue': z.object({ date }),
   'todo:schedule': z.intersection(byId, interval),
@@ -115,6 +121,9 @@ export interface Task extends Block {
   dueDate: string | null
   scheduledStart: number | null
   scheduledEnd: number | null
+  repeat: TaskRepeat | null
+  remindBeforeMin: number | null
+  seriesId: string | null
 }
 export interface Link {
   sourceDocId: string
@@ -132,6 +141,7 @@ export interface TrashEntry {
   deletedAt: number
 }
 export interface OpenNoteTarget { id: string; blockId?: string }
+export const prepareCloseChannel = 'workspace:prepare-close'
 export const openNoteChannel = 'doc:open-in-main'
 export interface HistoryEntry { key: string; timestamp: string }
 export interface WorkspaceIssue { kind: string; path: string; detail: string }
@@ -160,7 +170,8 @@ export interface Responses {
   'daily:carry': { count: number; id: string }
   'block:candidates': BlockCandidate[]
   'block:bind': Block
-  'workspace:init': { root: string }
+  'workspace:init': { root: string; unavailableRoot?: string }
+  'workspace:close-ready': null
   'workspace:recent': string[]
   'workspace:switch': { root: string } | null
   'folder:create': string
@@ -189,6 +200,7 @@ export interface Responses {
   'todo:list': Task[]
   'todo:toggle': Task
   'todo:create': Task
+  'todo:options': Task
   'todo:clear-schedule': Task
   'todo:postpone-overdue': number
   'todo:schedule': Task
@@ -209,4 +221,5 @@ export interface DesktopApi {
   invoke<C extends Channel>(channel: C, payload: Input<C>): Promise<Reply<Responses[C]>>
   onFileChanged(listener: (path: string) => void): () => void
   onOpenNote(listener: (target: OpenNoteTarget) => void): () => void
+  onPrepareClose(listener: (token: string) => void): () => void
 }
