@@ -1,0 +1,51 @@
+{
+  "name": "weiyi-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "main": "out/main/index.js",
+  "scripts": {
+    "postinstall": "electron-rebuild -f -w better-sqlite3",
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "typecheck": "tsc --noEmit && vue-tsc --noEmit -p tsconfig.renderer.json",
+    "typecheck:renderer": "vue-tsc --noEmit -p tsconfig.renderer.json",
+    "test": "pnpm build && electron out/main/index.js --backend-smoke",
+    "test:frontend": "vitest run"
+  },
+  "dependencies": {
+    "@fullcalendar/core": "^6.1.22",
+    "@fullcalendar/daygrid": "^6.1.22",
+    "@fullcalendar/interaction": "^6.1.22",
+    "@fullcalendar/timegrid": "^6.1.22",
+    "@fullcalendar/vue3": "^6.1.22",
+    "@tiptap/extension-link": "^2.27.3",
+    "@tiptap/extension-placeholder": "^2.27.3",
+    "@tiptap/extension-task-item": "^2.27.3",
+    "@tiptap/extension-task-list": "^2.27.3",
+    "@tiptap/pm": "^2.27.3",
+    "@tiptap/starter-kit": "^2.27.3",
+    "@tiptap/suggestion": "^2.27.3",
+    "@tiptap/vue-3": "^2.27.3",
+    "better-sqlite3": "^12.11.1",
+    "chokidar": "^4.0.3",
+    "gray-matter": "^4.0.3",
+    "pinia": "^3.0.4",
+    "vue": "^3.5.47",
+    "zod": "^4.6.7"
+  },
+  "packageManager": "pnpm@12.23.0",
+  "devDependencies": {
+    "@electron/rebuild": "^4.2.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^24.19.4",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "electron": "^42.11.18",
+    "electron-vite": "^5.0.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "vitest": "^3.2.7",
+    "vue-tsc": "^3.3.14"
+  }
+}

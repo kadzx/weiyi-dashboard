@@ -16,12 +16,14 @@
 
 ## 文件与索引一致性
 
-1. 普通笔记放在 `data/notebooks/`，日记使用 `data/daily/YYYY/YYYY-MM-DD.md`。媒体归档到 `data/assets/`，命名为 `YYYYMMDDHHmmss-<8位hash>.<ext>`。日程和正数日分别写入 data 下的 events.json、milestones.json 数组。
-2. 使用 `node:fs/promises`。同一目标的写入串行执行，先写同目录临时文件，完成后再用 rename 替换目标。禁止直接覆盖 Markdown 或 JSON。删除笔记或附件时移至工作区 `history/trash/`，给文件名加时间戳前缀，禁止直接 unlink 原件。
-3. SQLite 和 Markdown 内部链接统一使用正斜杠。文档路径相对 data 保存。用 path.resolve 解析路径，按目录边界校验真实路径，拒绝越界及符号链接逃逸。新文件先核验父目录。
+1. 笔记和日记存于 `data/weiyi-store/docs/<文档ID>.json`。`catalog.json` 保存目录、日记层级、逻辑文件名及回收站条目。逻辑路径供编辑界面、反链和检索使用，物理文件只由 ID 定位。媒体仍使用 `data/assets/`，日程和正数日分别写入 `events.json`、`milestones.json`。
+2. 使用 `node:fs/promises`。同一目标的写入串行执行，先写同目录临时文件，再用 rename 替换目标。Windows 打开工作区时持有由系统释放的进程锁。软删除在目录清单内记录条目并保留正文文件。旧回收站内容恢复时走 Markdown 迁移。
+3. SQLite 中的逻辑路径和 Markdown 内部链接统一使用正斜杠。用 path.resolve 解析路径，按目录边界校验真实路径，拒绝越界及符号链接逃逸。新文件先核验父目录。
 4. 文件落盘成功后再更新索引。SQLite 开启 WAL 和外键，所有输入值使用参数绑定。多表更新必须在同一个 `db.transaction(...)` 中完成，保存文档时同步 documents、blocks、links、tasks、docs_fts。索引失败要报告已落盘状态并安排重建，禁止用旧索引覆盖文件。
 5. 请求处理中避免同步文件 I/O。better-sqlite3 可执行短同步查询，全量重建分批处理，批次之间让出事件循环。
 6. 内部写入前记录相对路径、时间和待写内容哈希。仅当 chokidar 事件与同路径写入相隔不超过 1000 毫秒且哈希相同时忽略。其余外部变化更新索引并推送 `workspace:file-changed`。
+
+旧版工作区先在独立临时目录写出并验证结构化记录，再发布完整存储。保留原 Markdown。不得使用旧副本覆盖已经启用的结构化存储。
 
 ## 任务与引用
 

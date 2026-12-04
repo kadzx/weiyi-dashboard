@@ -1,10 +1,10 @@
 # 项目开发规则
 
-适用于整个工程。主进程还须遵守 [后端规则](src/main/RULES.md)。需求和阶段验收见 [总项目文档](docs/总项目文档.md)。
+适用于整个工程。主进程还须遵守 [后端规则](src/main/RULES.md)，渲染进程还须遵守 [前端规则](src/renderer/RULES.md)。需求和阶段验收见 [总项目文档](docs/总项目文档.md)。
 
 ## 数据与分层
 
-- 工作区 `data/` 下的 Markdown、`events.json` 和 `milestones.json` 是业务数据的唯一事实来源。删除 `.index/workspace.db` 后必须能从文件重建全部索引。
+- 工作区 `data/weiyi-store/` 下的版本化文档记录和目录清单、`events.json`、`milestones.json` 与附件是持久化源数据。Markdown 用于编辑接口、导入导出和旧工作区迁移。删除 `.index/workspace.db` 后必须能重建全部索引。
 - 使用 pnpm、electron-vite 和 TypeScript 5.x。开启 `strict: true`，禁止 `any`。外部输入按 `unknown` 接收，用 Zod 校验后使用。
 - `src/shared/` 只放跨进程类型、契约和纯函数，不依赖 Electron、Node.js、DOM 或 Vue。
 - 渲染进程禁止直接导入 Electron、Node.js 和 better-sqlite3。系统能力由 preload 通过 contextBridge 按功能暴露给 `window.electronAPI`，不暴露通用 IPC 调用入口。
